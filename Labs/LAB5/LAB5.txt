@@ -1,0 +1,32 @@
+#!/bin/bash
+ 
+rm -f /etc/app/dist/conf.toml
+ 
+cat <<EOF > /etc/app/dist/conf.toml
+DbUser = "postgres"
+DbPassword = "rmittute"
+DbName = "app"
+DbPort = "5432"
+DbHost = "todo-db.cpoi5wob1ivd.us-east-1.rds.amazonaws.com"
+ListenHost = "0.0.0.0"
+ListenPort = "80"
+EOF
+
+cat <<EOF > /usr/lib/systemd/system/techtestapp.service
+[Unit]
+Description=TechTestApp
+Requires=network-online.target
+After=network-online.target
+ 
+[Service]
+WorkingDirectory=/etc/app/dist
+Type=simple
+ExecStart=/etc/app/dist/TechTestApp serve
+Restart=on-failure
+ 
+[Install]
+WantedBy=multi-user.target
+EOF
+ 
+sudo systemctl daemon-reload
+sudo systemctl restart techtestapp
