@@ -1,0 +1,92 @@
+- name: Deploy DB
+  hosts: db
+  become: yes
+  gather_facts: no
+
+  tasks:
+    - name: Set MongoDB yum repo
+      copy:
+        src: mongodb-org-5.0.repo
+        dest: /etc/yum.repos.d/mongodb-org-5.0.repo
+        owner: root
+        group: root
+        mode: 0644
+
+    - name: Install MongoDB
+      yum:
+        name: mongodb-org
+        state: present
+        update_cache: yes
+
+    - name: Set MongoDB Config file
+      copy:
+        src: mongod.conf
+        dest: /etc/mongod.conf
+        owner: root
+        group: root
+        mode: 0644
+      notify:
+        - restart mongod
+
+    - name: Ensure enabled
+      systemd:
+        name: mongod
+        enabled: yes
+        state: started
+
+  handlers:
+    - name: restart mongod
+      service: name=mongod state=restarted
+
+- name: Deploy Application
+  hosts: web
+  become: yes
+  gather_facts: no
+
+  vars:
+    apptar: notes-1.0.0.tgz
+    app_path: /etc/app/
+
+  tasks:
+    - name: Set NodeJs Source
+      shell: 'curl -fsSL https://rpm.nodesource.com/setup_17.x | sudo -E bash -'
+
+    - name: Install NodeJs
+      yum:
+        name: nodejs
+        state: latest
+        update_cache: yes
+
+    - name: Ensure app directory exists
+      file:
+        path: '{{ app_path }}'
+        state: directory
+        mode: 0755
+
+    - name: Unzip Archive
+      unarchive:
+        src: '{{ item }}'
+        dest: /tmp/
+        mode: 0755
+      with_items: '{{ apptar }}'
+
+    - name: Copy files
+      copy:
+        remote_src: yes
+        src: /tmp/package/
+        dest: '{{ app_path }}'
+        mode: 0755
+
+    - name: Install node dependencies
+      shell: cd "{{ app_path }}" && sudo npm install
+
+    - name: Ensure service is configured
+      template:
+        dest: /usr/lib/systemd/system/notes-app.service
+        src: service.tpl
+
+    - name: Ensure service is enabled
+      service:
+        name: notes-app.service
+        state: started
+        enabled: yes

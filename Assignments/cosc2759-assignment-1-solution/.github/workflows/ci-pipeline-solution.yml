@@ -1,0 +1,197 @@
+name: Assignment 1 Solution
+
+on:
+  push:
+    branches:
+      - main
+      - feature/**
+  pull_request:
+    branches:
+      - main
+
+# SET DEFAULT WORKING DIRECTORY TO SRC. COULD ALSO BE DONE WITH --PREFIX SRC
+defaults:
+  run:
+    working-directory: src
+
+jobs:
+  ci-lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v3
+      - name: Use Node.js 16.x
+        uses: actions/setup-node@v3
+        with:
+          node-version: "16"
+          cache: "npm"
+          cache-dependency-path: "src/package-lock.json"
+          # USE CACHE-DEPENDENCY-PATH TO INSTALL NODE
+      - run: npm clean-install
+
+      - run: npm run test-lint
+
+  ci-unit-test:
+    needs: ci-lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v3
+      - name: Use Node.js 16.x
+        uses: actions/setup-node@v3
+        with:
+          node-version: "16"
+          cache: "npm"
+          cache-dependency-path: "src/package-lock.json"
+      - run: npm clean-install
+
+      - run: npm run test-unit
+
+      # UPLOAD ARTIFACT ALWAYS
+      # CHECK THAT ARTIFACT NAME IS SENSIBLE AND HAS UNIQUE IDENTIFIER
+      - if: success() || failure()
+        uses: actions/upload-artifact@v3
+        with:
+          name: lint-test-${{ github.sha }}
+          path: src/coverage
+
+      # VALIDATE COVERAGE ALWAYS
+      - if: success() || failure()
+        name: Validate Coverage
+        uses: codecov/codecov-action@v2
+        with:
+          directory: src/coverage
+          fail_ci_if_error: true
+          flags: unittests
+          verbose: true
+          dry_run: true
+          # EXTRA MARKS FOR SETTING UP CODECOV TO ACTUALLY UPLOAD TO THE INTERNET
+          # codecov uploads codecoverage stats to the site for comparisons across time
+          # remove dry_run command, and add token: to enable this
+          # https://github.com/marketplace/actions/codecov
+
+  ci-sast:
+    needs: ci-unit-test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v3
+
+      - name: Install NodeJsScan
+        run: |
+          sudo apt-get update
+          sudo apt-get install python3-pip
+          pip3 install nodejsscan
+
+      - name: Execute Node Scan
+        run: nodejsscan -d . -o sast-output.json
+
+      # UPLOAD ARTIFACT ALWAYS
+      # CHECK THAT ARTIFACT NAME IS SENSIBLE AND HAS UNIQUE IDENTIFIER
+      - uses: actions/upload-artifact@v3
+        with:
+          name: security-test-${{ github.sha }}
+          path: src/sast-output.json
+
+      # ADD MARK FOR FAILING SAST IF SECURITY COUNT IS NOT ZERO
+      - run: |
+          cat sast-output.json | jq .total_count
+          exit $(cat sast-output.json | jq .total_count.sec)
+
+  ci-integration-test:
+    needs: ci-unit-test
+    runs-on: ubuntu-latest
+    services:
+      mongodb:
+        image: mongo:4.0
+        options: >-
+          --health-cmd mongo
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+        ports:
+          - 27017:27017
+    steps:
+      - uses: actions/checkout@v3
+      - name: Use Node.js 16.x
+        uses: actions/setup-node@v3
+        with:
+          node-version: "16"
+          cache: "npm"
+          cache-dependency-path: "src/package-lock.json"
+      - run: npm clean-install
+
+      - run: npm run test-integration
+        env:
+          MONGO_URL: mongodb://localhost:27017/todos
+          APP_PORT: 4000
+
+      # UPLOAD ARTIFACT ALWAYS
+      # CHECK THAT ARTIFACT NAME IS SENSIBLE AND HAS UNIQUE IDENTIFIER
+      - if: success() || failure()
+        uses: actions/upload-artifact@v3
+        with:
+          name: integration-test-${{ github.sha }}
+          path: src/coverage
+
+  e2e-test:
+    needs: ci-integration-test
+    runs-on: ubuntu-latest
+    services:
+      mongodb:
+        image: mongo:4.0
+        options: >-
+          --health-cmd mongo
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+        ports:
+          - 27017:27017
+    steps:
+      - uses: actions/checkout@v3
+      - name: Use Node.js 16.x
+        uses: actions/setup-node@v3
+        with:
+          node-version: "16"
+          cache: "npm"
+          cache-dependency-path: "src/package-lock.json"
+      - run: |
+          npm clean-install
+          npm install -g wait-on
+
+      - name: Install Playwright
+        run: npx playwright install --with-deps
+
+      - name: Run E2E Test
+        run: |
+          npm start &
+          wait-on http://127.0.0.1:3000
+          npm run test-e2e 2>&1 # OR npx playwright test
+
+      # UPLOAD ARTIFACT ALWAYS
+      # CHECK THAT ARTIFACT NAME IS SENSIBLE AND HAS UNIQUE IDENTIFIER
+      - if: success() || failure()
+        uses: actions/upload-artifact@v2
+        with:
+          name: e2e-test-${{ github.sha }}
+          path: src/playwright-report/
+          retention-days: 30
+
+  ci-package:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    needs: [e2e-test, ci-sast]
+    steps:
+      - uses: actions/checkout@v3
+      - name: Use Node.js 16.x
+        uses: actions/setup-node@v3
+        with:
+          node-version: "16"
+          cache: "npm"
+          cache-dependency-path: "src/package-lock.json"
+      - run: npm clean-install
+
+      - run: npm pack
+
+      # CHECK THAT ARTIFACT NAME IS SENSIBLE AND HAS UNIQUE IDENTIFIER
+      - uses: actions/upload-artifact@v3
+        with:
+          name: node-todo-${{ github.sha }}
+          path: src/*.tgz
